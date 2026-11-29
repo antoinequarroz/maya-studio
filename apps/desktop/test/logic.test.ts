@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { redactStreamTarget } from "../src/components/OutputsPanel";
+import { describeOutputFailed, formatOutage } from "../src/studio/StudioContext";
 import { reconcileSelection } from "../src/selection";
 import { isInteractiveTarget } from "../src/shortcuts";
 
@@ -67,5 +68,22 @@ describe("isInteractiveTarget", () => {
     expect(isInteractiveTarget(document.body)).toBe(false);
     expect(isInteractiveTarget(el("<div>panneau</div>"))).toBe(false);
     expect(isInteractiveTarget(null)).toBe(false);
+  });
+});
+
+describe("reconnexion du direct", () => {
+  it("durée de coupure lisible", () => {
+    expect(formatOutage(undefined)).toBe("0 s");
+    expect(formatOutage(12.4)).toBe("12 s");
+    expect(formatOutage(60)).toBe("1 min");
+    expect(formatOutage(125)).toBe("2 min 5 s");
+  });
+
+  it("message d'abandon de la reconnexion", () => {
+    expect(describeOutputFailed({ output: "stream", error: "refus" })).toBe("Direct interrompu : refus");
+    expect(describeOutputFailed({ output: "stream", error: "refus", attempts: 9, outage_s: 301 })).toBe(
+      "Direct interrompu : reconnexion impossible après 9 tentatives (5 min 1 s). refus",
+    );
+    expect(describeOutputFailed({ output: "record", error: "disque plein" })).toBe("Enregistrement interrompu : disque plein");
   });
 });

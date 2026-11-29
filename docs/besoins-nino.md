@@ -42,7 +42,7 @@ Le pilote Maya actuel n'annonce que `record.directory`, `scene.thumbnails` et
 | 8 | Mettre l'enregistrement en pause et le reprendre | `PauseRecord`, `ResumeRecord`, `outputPaused` | `PauseRecording`, `ResumeRecording`, `paused` dans `GetOutputStatus`, événements `RecordingPaused` / `RecordingResumed` | ✅ v1.1 (ce ticket) |
 | 9 | Durée et taille de l'enregistrement en cours (contrôle qu'il avance) | `outputTimecode`, `outputBytes` | `duration_s` (pauses exclues), `bytes` | ✅ v1.1 (ce ticket) |
 | 10 | Envoyer le programme vers le relais local de la salle (aperçu, retour) | service RTMP personnalisé, `StartStream` | `StartStream` avec `url` | ✅ v1 |
-| 11 | Savoir si la diffusion se reconnecte | `outputReconnecting` | `reconnecting` dans `GetOutputStatus` | 🔜 MAYA-115 (reconnexion RTMP) |
+| 11 | Savoir si la diffusion se reconnecte | `outputReconnecting` | `reconnecting` dans `GetOutputStatus`, événements `OutputReconnecting` / `OutputReconnected` ; le studio se reconnecte seul | ✅ v1.2 (MAYA-115) |
 | 12 | Liste des micros, coupés ou non, avec leur volume, **indépendamment des scènes** | `GetInputList`, `GetInputMute`, `GetInputVolume` | Entrées audio globales : `GetAudioInputs` (domaine `studio.mixer`) | ✅ v1.1 (ce ticket) |
 | 13 | Couper et rétablir un micro (y compris les invités) | `SetInputMute` | `SetAudioInputMuted` (et `SetSourceMuted` pour une source de scène) | ✅ v1.1 (ce ticket) |
 | 14 | Niveaux de chaque micro environ 10 fois par seconde, même hors antenne, pour la réalisation automatique | événement `InputVolumeMeters` | `InputLevels`, nouveau tableau `inputs` (clé `input_id`) | ✅ v1.1 (ce ticket) |
@@ -53,7 +53,7 @@ Le pilote Maya actuel n'annonce que `record.directory`, `scene.thumbnails` et
 | 19 | Invités à distance : une page web par invité dans les scènes, son compris | source `browser_source`, `reroute_audio` | type de source `browser` (prévu dans la v1) | 🔜 à faire (ticket à créer) |
 | 20 | Retour vidéo vers les invités | caméra virtuelle (`StartVirtualCam`) | sortie « caméra virtuelle » ou flux local (SRT, WebRTC) | 🔜 à faire (ticket à créer) |
 | 21 | Le son des invités ne doit pas partir dans le retour casque | `SetInputAudioMonitorType` | retour casque (MAYA-101), avec un réglage par source | 🔜 avec MAYA-101 |
-| 22 | Trouver le studio sur le réseau local sans saisir d'adresse | (aucun, adresse saisie) | mDNS `_suitemedia._tcp` | 🔜 MAYA-102 |
+| 22 | Trouver le studio sur le réseau local sans saisir d'adresse | (aucun, adresse saisie) | mDNS `_suitemedia._tcp` (champs TXT `app`, `version`, `protocol`, `name`, `auth`) ; `studiod --discover` pour tester | ✅ v1.2 (MAYA-102) |
 
 ## Pourquoi des entrées audio globales
 
@@ -93,5 +93,5 @@ Le pilote client est hors de ce ticket (epic E0.2). Pour référence :
 1. Pilote Maya de Nino mis à jour pour la v1.1 (epic E0.2).
 2. Lecture de médias pilotée (`MediaAction`, `GetMediaStatus`, `MediaEnded`).
 3. Source `browser` et retour vidéo pour les invités.
-4. État de reconnexion de la diffusion (MAYA-115), retour casque (MAYA-101),
-   découverte mDNS (MAYA-102).
+4. ~~État de reconnexion de la diffusion (MAYA-115)~~ (fait, v1.2), retour casque (MAYA-101),
+   ~~découverte mDNS (MAYA-102)~~ (fait, v1.2).

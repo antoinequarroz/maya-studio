@@ -21,7 +21,13 @@ Fonctionne déjà :
 - enregistrement MP4 / MKV et diffusion RTMP(S) / SRT en H.264 + AAC, avec un backend
   GStreamer in-process (LGPL) qui choisit l'encodeur matériel disponible
   (VideoToolbox, NVENC, QuickSync, AMF, Media Foundation, VA-API) et se replie sur openh264 ;
+- reconnexion automatique du direct (RTMP(S) et SRT) quand la connexion tombe, sans relancer
+  la diffusion, avec l'état de reconnexion dans l'API et l'interface ;
 - capture d'écran PNG/JPEG de n'importe quelle scène ;
+- découverte sur le réseau local : annonce mDNS / Bonjour `_suitemedia._tcp` dès que l'API
+  écoute au-delà de 127.0.0.1, et `studiod --discover` pour lister les apps de la suite ;
+- option « Visible sur le réseau » dans l'app desktop (désactivée par défaut, jeton exigé) :
+  le moteur ouvre une seconde écoute réseau à la demande, sans redémarrer ;
 - API WebSocket complète selon le protocole de la suite, avec jeton et événements ;
 - client TypeScript de la suite (`@suite-media/client`) et interface desktop Tauri + React
   (mode studio, scènes, sources de capture avec leur état, propriétés, mixeur audio avec
@@ -35,7 +41,6 @@ Prochaines étapes (voir le projet Linear « Media · Maya Studio ») :
 3. Compositeur GPU wgpu (DirectX 12 / Metal / Vulkan).
 4. Interface desktop : flux d'aperçu à faible latence (les moniteurs interrogent des
    captures JPEG pour l'instant).
-5. Découverte mDNS des apps de la suite.
 
 ## Architecture
 
@@ -45,6 +50,9 @@ crates/
   studio-core/      modèle de scènes, opérations, compositeur
   studiod/          moteur sans interface : boucle de rendu, sorties, serveur WebSocket
     src/outputs/    trait Output, backend GStreamer (gst.rs) et backend ffmpeg provisoire
+    src/reconnect.rs politique de reconnexion du direct (délais, abandon, blocage)
+    src/discovery.rs annonce et recherche mDNS des apps de la suite
+    src/network.rs  accès réseau à la demande (« Visible sur le réseau »)
     src/encoders.rs choix des encodeurs H.264 / AAC à l'exécution
     src/captures.rs pipelines de capture (caméra, écran, fenêtre, micro, fichier, SRT)
     src/devices.rs  découverte des périphériques (gst::DeviceMonitor)

@@ -106,6 +106,9 @@ pub enum Request {
         url: String,
         #[serde(default)]
         bitrate_kbps: Option<u32>,
+        /// Reconnexion automatique si la diffusion tombe (v1.2, vrai par défaut).
+        #[serde(default)]
+        reconnect: Option<bool>,
     },
     StopStream,
     GetOutputStatus,
@@ -167,6 +170,7 @@ pub const CAPABILITIES: &[&str] = &[
     "studio.inputs",
     "studio.audio",
     "studio.mixer",
+    "studio.network",
 ];
 
 pub const REQUESTS: &[&str] = &[
@@ -206,7 +210,13 @@ pub const REQUESTS: &[&str] = &[
     "UpdateAudioInput",
     "SetAudioInputVolume",
     "SetAudioInputMuted",
+    "GetNetworkAccess",
+    "SetNetworkAccess",
 ];
+
+/// Requêtes traitées par le serveur WebSocket lui-même (elles dépendent de la
+/// connexion du client), voir `server::network_request`.
+const SERVER_REQUESTS: &[&str] = &["GetNetworkAccess", "SetNetworkAccess"];
 
 /// Erreur renvoyée au client : (code, message).
 pub type ApiError = (String, String);
@@ -250,6 +260,12 @@ pub fn handle(engine: &Engine, request_type: &str, data: Value) -> Result<Value,
         return Err((
             "unknown_request".into(),
             format!("requête inconnue : {request_type}"),
+        ));
+    }
+    if SERVER_REQUESTS.contains(&request_type) {
+        return Err((
+            "not_supported".into(),
+            format!("{request_type} n'est disponible que par l'API WebSocket"),
         ));
     }
     let mut envelope = json!({ "type": request_type });
@@ -410,6 +426,7 @@ fn execute(engine: &Engine, req: Request) -> Result<Value, ApiError> {
                 format,
                 fragmented,
                 bitrate_kbps,
+                reconnect: None,
             };
             return engine
                 .start_output(OutputKind::Record, opts)
@@ -418,10 +435,15 @@ fn execute(engine: &Engine, req: Request) -> Result<Value, ApiError> {
         StopRecording => return engine.stop_output(OutputKind::Record).map_err(output_err),
         PauseRecording => return engine.set_record_paused(true).map_err(output_err),
         ResumeRecording => return engine.set_record_paused(false).map_err(output_err),
-        StartStream { url, bitrate_kbps } => {
+        StartStream {
+            url,
+            bitrate_kbps,
+            reconnect,
+        } => {
             let opts = StartOptions {
                 target: Some(url),
                 bitrate_kbps,
+                reconnect,
                 ..Default::default()
             };
             return engine

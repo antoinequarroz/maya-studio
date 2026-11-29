@@ -187,6 +187,59 @@ export interface OutputState extends Partial<Omit<OutputStartedData, "output">> 
   paused?: boolean;
   /** Taille actuelle du fichier enregistré, en octets (enregistrement seulement). */
   bytes?: number;
+  /**
+   * Diffusion coupée en cours de reconnexion (v1.2) : le direct reste `active`,
+   * le studio réessaie seul. Absent avec un moteur plus ancien.
+   */
+  reconnecting?: boolean;
+  /** Reconnexions réussies depuis le début du direct (v1.2). */
+  reconnects?: number;
+  /** Pendant une reconnexion : numéro de la tentative en cours. */
+  attempt?: number;
+  /** Pendant une reconnexion : durée de la coupure, en secondes. */
+  outage_s?: number;
+  /** Pendant une reconnexion : dernière erreur. */
+  error?: string;
+}
+
+/** État de l'accès réseau (`studio.network`, v1.2) : « Visible sur le réseau ». */
+export interface NetworkAccess {
+  /** Le studio est joignable depuis le réseau local. */
+  visible: boolean;
+  /** Port réseau (présent si `visible`). */
+  port?: number;
+  /** Adresses à donner aux autres postes (`ws://192.168.1.20:4460`…). */
+  urls: string[];
+  /** Annoncé en mDNS / Bonjour (`_suitemedia._tcp`). */
+  announced: boolean;
+  /** L'écoute principale est déjà ouverte au réseau (`--listen`) : non réglable. */
+  fixed: boolean;
+  /** Nom affiché sur le réseau. */
+  name: string;
+  /** Toujours vrai : l'accès réseau exige le jeton. */
+  token_required: boolean;
+}
+
+/** Données de `OutputReconnecting` (v1.2) : diffusion coupée, nouvelle tentative prévue. */
+export interface OutputReconnectingData {
+  output: "stream";
+  error: string;
+  /** Numéro de la prochaine tentative (1 = première). */
+  attempt: number;
+  /** Délai avant cette tentative, en ms. */
+  retry_in_ms: number;
+  /** Durée de la coupure jusqu'ici, en secondes. */
+  outage_s: number;
+}
+
+/** Données de `OutputReconnected` (v1.2) : la diffusion a repris et tient. */
+export interface OutputReconnectedData extends OutputStartedData {
+  reconnecting: false;
+  reconnects: number;
+  /** Tentatives qu'il a fallu. */
+  attempt: number;
+  /** Durée de la coupure, en secondes. */
+  outage_s: number;
 }
 
 /** Données de `PauseRecording` / `ResumeRecording`, `RecordingPaused` / `RecordingResumed`. */
@@ -228,6 +281,8 @@ export interface StartStreamData {
   url: string;
   /** Débit vidéo en kbit/s (100 à 100000). */
   bitrate_kbps?: number;
+  /** Reconnexion automatique si la diffusion tombe (v1.2, `true` par défaut). */
+  reconnect?: boolean;
 }
 
 /** Un encodeur H.264 connu du moteur (`GetEncoders`). */
@@ -316,6 +371,10 @@ export type AudioInputPatch = {
 export interface OutputFailedData {
   output: OutputKind;
   error: string;
+  /** Reconnexion abandonnée (v1.2) : tentatives faites. */
+  attempts?: number;
+  /** Reconnexion abandonnée (v1.2) : durée de la coupure, en secondes. */
+  outage_s?: number;
 }
 
 /** Données de `UpdateSource` : seuls les champs présents changent. */
@@ -398,6 +457,9 @@ export interface StudioRequests {
   UpdateAudioInput: RequestSpec<{ input: string } & AudioInputPatch, { input: AudioInput }>;
   SetAudioInputVolume: RequestSpec<{ input: string; volume: number }, { input_id: Uuid; volume: number }>;
   SetAudioInputMuted: RequestSpec<{ input: string; muted: boolean }, { input_id: Uuid; muted: boolean }>;
+  // studio.network (v1.2) ; SetNetworkAccess n'est accepté que d'un client local.
+  GetNetworkAccess: RequestSpec<void, NetworkAccess>;
+  SetNetworkAccess: RequestSpec<{ visible: boolean; port?: number }, NetworkAccess>;
 }
 
 export type StudioRequestType = keyof StudioRequests;
@@ -422,6 +484,9 @@ export interface StudioEvents {
   OutputStarted: OutputStartedData;
   OutputStopped: OutputStoppedData;
   OutputFailed: OutputFailedData;
+  OutputReconnecting: OutputReconnectingData;
+  OutputReconnected: OutputReconnectedData;
+  NetworkAccessChanged: NetworkAccess;
   RecordingPaused: RecordingPauseData;
   RecordingResumed: RecordingPauseData;
   AudioInputCreated: { input: AudioInput };
@@ -471,6 +536,8 @@ export const STUDIO_REQUEST_CAPABILITIES: Readonly<Record<StudioRequestType, str
   UpdateAudioInput: "studio.mixer",
   SetAudioInputVolume: "studio.mixer",
   SetAudioInputMuted: "studio.mixer",
+  GetNetworkAccess: "studio.network",
+  SetNetworkAccess: "studio.network",
 });
 
 /** Domaines annoncés par le moteur (miroir de `CAPABILITIES` dans api.rs). */
@@ -484,6 +551,7 @@ export const STUDIO_CAPABILITIES: readonly string[] = Object.freeze([
   "studio.inputs",
   "studio.audio",
   "studio.mixer",
+  "studio.network",
 ]);
 
 /** Liste des requêtes connues, dans l'ordre de `REQUESTS` (api.rs). */
@@ -508,6 +576,9 @@ export const STUDIO_EVENTS: readonly StudioEventType[] = Object.freeze([
   "OutputStarted",
   "OutputStopped",
   "OutputFailed",
+  "OutputReconnecting",
+  "OutputReconnected",
+  "NetworkAccessChanged",
   "RecordingPaused",
   "RecordingResumed",
   "AudioInputCreated",
@@ -540,6 +611,13 @@ export const StudioErrorCode = {
   InputNameTaken: "input_name_taken",
   InvalidInputKind: "invalid_input_kind",
   InvalidMeta: "invalid_meta",
+  /** v1.2 : l'accès réseau exige un jeton. */
+  TokenRequired: "token_required",
+  /** v1.2 : seul un client local peut changer l'accès réseau. */
+  Forbidden: "forbidden",
+  /** v1.2 : le studio écoute déjà sur le réseau (`--listen`). */
+  NetworkFixed: "network_fixed",
+  NetworkError: "network_error",
 } as const;
 
 /**

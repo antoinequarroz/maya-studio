@@ -2,8 +2,9 @@
 
 import type { EncodersInfo, OutputState, RecordFormat } from "@suite-media/client";
 import { useState } from "react";
-import { useStudio } from "../studio/StudioContext";
+import { formatOutage, useStudio } from "../studio/StudioContext";
 import { IconBroadcast, IconRecord, IconStop } from "./Icons";
+import { NetworkCard } from "./NetworkCard";
 
 const STREAM_URL_KEY = "maya-studio.stream-url";
 const RECORD_FORMAT_KEY = "maya-studio.record-format";
@@ -98,6 +99,20 @@ function OutputDetails({ state, target }: { state: OutputState | undefined; targ
   );
 }
 
+/** Diffusion coupée : le studio réessaie seul, on montre où il en est. */
+export function ReconnectLine({ state }: { state: OutputState | undefined }) {
+  if (!state?.reconnecting) return null;
+  const attempt = state.attempt ? `tentative ${state.attempt}` : "en cours";
+  return (
+    <div className="reconnect-line" role="status" title={state.error}>
+      <span>
+        Connexion perdue depuis {formatOutage(state.outage_s)}, reconnexion {attempt}…
+      </span>
+      {state.error && <span className="muted small reconnect-error">{state.error}</span>}
+    </div>
+  );
+}
+
 /** Encodeur et débit : effectifs pendant la sortie, prévus sinon. */
 function EncoderLine({ state, encoders }: { state: OutputState | undefined; encoders: EncodersInfo | null }) {
   const encoder = describeEncoder(state, encoders);
@@ -130,6 +145,7 @@ export function OutputsPanel() {
   const [showKey, setShowKey] = useState(false);
   const recording = !!outputs?.record.active;
   const streaming = !!outputs?.stream.active;
+  const reconnecting = streaming && !!outputs?.stream.reconnecting;
   const offline = connection !== "connected";
 
   const toggleRecord = async () => {
@@ -216,17 +232,19 @@ export function OutputsPanel() {
           </button>
         </div>
 
-        <div className={`output-card${streaming ? " active live" : ""}`}>
+        <div className={`output-card${streaming ? " active live" : ""}${reconnecting ? " reconnecting" : ""}`}>
           <div className="output-title">
             <span className={`dot${streaming ? " on" : ""}`} />
             <h3>Direct</h3>
-            {streaming && <span className="badge-live">EN DIRECT</span>}
+            {streaming && !reconnecting && <span className="badge-live">EN DIRECT</span>}
+            {reconnecting && <span className="badge-reconnect">RECONNEXION</span>}
             <OutputClock state={outputs?.stream} />
           </div>
           {streaming ? (
             // Destination réelle du moteur (le direct a pu être lancé par une autre app),
             // sans la clé de diffusion.
             <>
+              {reconnecting && <ReconnectLine state={outputs?.stream} />}
               <OutputDetails state={outputs?.stream} target={redactStreamTarget(outputs?.stream.target)} />
               <EncoderLine state={outputs?.stream} encoders={encoders} />
             </>
@@ -270,6 +288,7 @@ export function OutputsPanel() {
             {streaming ? "Arrêter le direct" : "Démarrer le direct"}
           </button>
         </div>
+        <NetworkCard />
       </div>
     </section>
   );

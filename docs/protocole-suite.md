@@ -98,7 +98,25 @@ traiter dans une seule boucle.
 
 - Ports par défaut : Studio `4460`, Nino `4461` (les nouvelles apps prennent les suivants).
 - Sur le réseau local, chaque app s'annonce en mDNS / Bonjour sous `_suitemedia._tcp`
-  avec les champs TXT `app`, `version`, `protocol` *(à implémenter, ticket dédié)*.
+  *(v1.2, fait pour le studio)*. Nom d'instance : le nom affiché de l'app, unique sur le
+  réseau (« Maya Studio (mac-antoine) »). Champs TXT :
+
+  | Champ | Exemple | Sens |
+  |---|---|---|
+  | `app` | `studio` | identifiant de l'app (`studio`, `nino`…) |
+  | `version` | `0.1.0` | version de l'app |
+  | `protocol` | `1` | version majeure du protocole |
+  | `name` | `Maya Studio (mac-antoine)` | nom affiché |
+  | `auth` | `1` | `1` si un jeton est exigé à l'identification (le jeton n'est jamais annoncé) |
+
+  Le client se connecte à `ws://<adresse>:<port>` avec l'adresse et le port de l'annonce.
+- `studiod` s'annonce dès que son API écoute au-delà du bouclage (`--listen 0.0.0.0:4460`
+  ou une adresse du réseau) ; sur `127.0.0.1` (défaut, et app desktop) il ne s'annonce pas,
+  puisqu'on ne peut pas le joindre depuis une autre machine. Options : `--mdns auto|on|off`,
+  `--name` pour le nom affiché. L'annonce est retirée (paquet « goodbye ») à l'arrêt.
+- `studiod --discover [secondes]` liste les apps de la suite trouvées sur le réseau, une
+  ligne JSON par app (`name`, `app`, `version`, `protocol`, `auth`, `host`, `port`,
+  `addresses`, `url`).
 
 ## Versionnement
 
@@ -206,7 +224,7 @@ pour `failed`, `error` et `retry_in_ms` du dernier échec.
 | `StopRecording` | — |
 | `PauseRecording` *(v1.1)* | — |
 | `ResumeRecording` *(v1.1)* | — |
-| `StartStream` | `url` (`rtmp://…/clé`, `rtmps://…/clé` ou `srt://hôte:port`), `bitrate_kbps` optionnel (4500 par défaut) |
+| `StartStream` | `url` (`rtmp://…/clé`, `rtmps://…/clé` ou `srt://hôte:port`), `bitrate_kbps` optionnel (4500 par défaut), *(v1.2)* `reconnect` optionnel (`true` par défaut) |
 | `StopStream` | — |
 | `GetOutputStatus` | — |
 
@@ -256,10 +274,39 @@ Codes d'erreur : `output_already_active` (sortie active ou en démarrage), `outp
 s'arrêter), `output_error` (détail dans `message`, par exemple encodeur introuvable).
 
 Événements : `OutputStarted`, `OutputStopped`, `OutputFailed` (`output`, `error` : la sortie
-s'est arrêtée seule, par exemple connexion RTMP refusée, connexion SRT refusée ou perdue,
-disque plein). En SRT, la reconnexion automatique de `srtsink` est désactivée : une
-connexion perdue arrête la sortie avec `OutputFailed` au lieu de la laisser « active » sans
-rien envoyer ; c'est au client de relancer `StartStream`.
+s'est arrêtée seule, par exemple connexion RTMP ou SRT refusée au démarrage, disque plein,
+reconnexion abandonnée), et *(v1.2)* `OutputReconnecting`, `OutputReconnected`.
+
+**Reconnexion de la diffusion** *(v1.2)* : quand une diffusion **établie** (qui a tenu au
+moins 10 s) tombe, RTMP(S) comme SRT, le studio ne l'arrête pas. Il reconstruit le
+pipeline avec la même URL et les mêmes réglages, après 1 s, puis 2 s, 4 s… jusqu'à 30 s entre
+deux tentatives. Le direct reste `active` pendant la coupure, garde son heure de début
+(`duration_s` continue) et son compteur d'images. Une diffusion bloquée sans erreur (plus
+aucune image transmise pendant 10 s, par exemple réseau perdu sans fermeture TCP) est traitée
+comme une coupure. Le client n'a rien à relancer.
+
+- `OutputReconnecting` à chaque tentative prévue :
+  `{"output":"stream","error":"sink : Failed to write to SRT socket…","attempt":1,"retry_in_ms":1000,"outage_s":0.0}`.
+- `OutputReconnected` quand la diffusion a repris **et tenu 10 s** (`srtsink` et `rtmp2sink`
+  ne signalent un refus qu'au bout de leur délai de connexion) : données de `OutputStarted`
+  plus `reconnects` (reconnexions réussies depuis le début du direct), `attempt` (tentatives
+  qu'il a fallu) et `outage_s` (durée de la coupure).
+- Abandon après 5 min de coupure (option `--stream-reconnect-timeout` de `studiod`, en
+  secondes ; 0 désactive la reconnexion) : `OutputStopped` puis `OutputFailed` avec, en plus,
+  `attempts` et `outage_s`.
+- Dans `GetOutputStatus`, la diffusion porte `reconnecting` (vrai pendant la coupure et
+  jusqu'à la confirmation) et `reconnects` ; pendant une coupure aussi `attempt`,
+  `outage_s` et `error` (dernière erreur).
+- `StopStream` pendant une coupure arrête les tentatives (`OutputStopped` avec
+  `"reconnecting":true`). `StartStream` est refusé (`output_already_active`) tant que la
+  reconnexion est en cours.
+- Une diffusion qui tombe dans ses 10 premières secondes (URL fausse, clé refusée, serveur
+  absent) échoue tout de suite avec `OutputFailed`, sans boucler sur une erreur de saisie.
+- `StartStream` avec `"reconnect": false` garde l'ancien comportement : toute coupure donne
+  `OutputFailed`, et c'est au client de relancer.
+
+La reconnexion interne de `srtsink` reste désactivée : sans elle, une coupure SRT devient
+une erreur visible, que le studio traite comme ci-dessus.
 
 `SetCanvas` est refusé (`outputs_active`) tant qu'une sortie est active ou en démarrage.
 
@@ -377,6 +424,37 @@ son identifiant dans `source_id`.
 Codes d'erreur : `input_not_found`, `input_name_taken`, `invalid_input_kind`,
 `invalid_volume`, `invalid_meta`.
 
+### `studio.network` *(v1.2)*
+
+« Visible sur le réseau » à la demande. Un studio lancé sur `127.0.0.1` (cas de l'app
+desktop) n'est pas joignable depuis une autre machine ; ce domaine lui ouvre une **seconde**
+écoute sur `0.0.0.0` sans le relancer (l'interface reste connectée, les scènes et les sorties
+continuent).
+
+| Requête | Données | Réponse |
+|---|---|---|
+| `GetNetworkAccess` | — | état (ci-dessous) |
+| `SetNetworkAccess` | `visible` (booléen), `port` optionnel (4460 par défaut) | état |
+
+```json
+{"visible":true,"port":4460,"urls":["ws://192.168.1.20:4460"],"announced":true,
+ "fixed":false,"name":"Maya Studio (mac-antoine)","token_required":true}
+```
+
+- L'écoute réseau exige **le même jeton** que l'écoute locale. Un studio sans jeton refuse
+  de s'ouvrir (`token_required`).
+- Seul un client connecté en local (adresse de bouclage) peut appeler `SetNetworkAccess`
+  (`forbidden` sinon) : un poste distant ne peut ni ouvrir ni fermer l'accès.
+- Si le port 4460 est pris et qu'aucun `port` n'est demandé, un port libre est pris : les
+  clients le trouvent par mDNS. Un `port` explicite indisponible donne `network_error`.
+- Ouvert, le studio est annoncé en mDNS (sauf `--mdns off`). Fermé, l'écoute réseau
+  s'arrête, **les clients distants sont coupés** et l'annonce est retirée.
+- `fixed: true` : `studiod` a été lancé avec `--listen 0.0.0.0:…`, l'accès réseau est
+  permanent (`SetNetworkAccess` répond `network_fixed`).
+- Événement `NetworkAccessChanged` (mêmes données) à chaque ouverture ou fermeture.
+- L'accès n'est jamais ouvert au démarrage : l'app desktop le laisse fermé à chaque
+  lancement, et le jeton y est tiré au hasard à chaque lancement.
+
 ### `studio.preview`
 
 | Requête | Données |
@@ -401,5 +479,3 @@ avec la v1.
   `ended`, `stopped`, plus `position_ms`, `duration_ms`), événement `MediaEnded`.
 - **Invités à distance** : type de source `browser` (page web avec son), sortie
   « retour vidéo » pour les invités, réglage de retour casque par source (avec MAYA-101).
-- **Diffusion** : `reconnecting` dans `GetOutputStatus` et événement de reconnexion (MAYA-115).
-- **Découverte** : annonce mDNS `_suitemedia._tcp` (MAYA-102).

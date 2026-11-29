@@ -180,7 +180,7 @@ describe("cohérence avec api.rs", () => {
     );
     // `engine.emit("X", …)` et `(self.emit)(\n "X", …)` dans les captures.
     const emitted = [...(engineRs + apiRs + capturesRs).matchAll(/emit\)?\(\s*"(\w+)"/g)].map((m) => m[1]!);
-    for (const e of ["SourceStarted", "SourceFailed", "InputLevels", "OutputFailed"]) expect(emitted).toContain(e);
+    for (const e of ["SourceStarted", "SourceFailed", "InputLevels", "OutputFailed", "OutputReconnecting", "OutputReconnected"]) expect(emitted).toContain(e);
     const changeBlock = /pub enum Change \{([\s\S]*?)\n\}/.exec(studioRs)?.[1] ?? "";
     const changes = [...changeBlock.matchAll(/^ {4}(\w+) \{/gm)].map((m) => m[1]!);
     expect(changes.length).toBeGreaterThan(5);

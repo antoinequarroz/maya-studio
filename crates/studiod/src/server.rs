@@ -11,22 +11,76 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::api;
 use crate::engine::Engine;
+use crate::network::NetworkAccess;
 
 static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
-pub async fn serve(engine: Arc<Engine>, addr: &str, token: Option<String>) -> std::io::Result<()> {
-    let listener = TcpListener::bind(addr).await?;
-    tracing::info!("API WebSocket à l'écoute sur ws://{addr}");
+/// Sert l'API sur un port déjà ouvert : l'appelant peut ainsi annoncer le studio
+/// (mDNS) seulement une fois le port réellement pris, avec son vrai numéro.
+///
+/// Les connexions sont tenues dans un `JoinSet` : si la tâche qui exécute cette
+/// fonction est arrêtée (fermeture de l'accès réseau), ses clients sont coupés aussi.
+pub async fn serve_listener(
+    engine: Arc<Engine>,
+    listener: TcpListener,
+    token: Option<String>,
+    network: Arc<NetworkAccess>,
+) -> std::io::Result<()> {
+    if let Ok(addr) = listener.local_addr() {
+        tracing::info!("API WebSocket à l'écoute sur ws://{addr}");
+    }
+    let mut clients = tokio::task::JoinSet::new();
     loop {
         let (stream, peer) = listener.accept().await?;
+        while clients.try_join_next().is_some() {}
         let engine = Arc::clone(&engine);
         let token = token.clone();
-        tokio::spawn(async move {
-            if let Err(e) = handle_client(engine, stream, token).await {
+        let network = Arc::clone(&network);
+        clients.spawn(async move {
+            if let Err(e) = handle_client(engine, stream, peer, token, network).await {
                 tracing::debug!(%peer, error = %e, "client déconnecté");
             }
         });
     }
+}
+
+/// Requêtes du domaine `studio.network`, ou `None` pour les autres.
+async fn network_request(
+    network: &Arc<NetworkAccess>,
+    id: &str,
+    request_type: &str,
+    data: &serde_json::Value,
+    peer: std::net::SocketAddr,
+) -> Option<ServerMessage> {
+    let reply = match request_type {
+        "GetNetworkAccess" => Ok(network.status().await),
+        "SetNetworkAccess" => match data.get("visible").and_then(|v| v.as_bool()) {
+            None => Err((
+                "invalid_data".to_string(),
+                "données invalides : champ « visible » (booléen) attendu".to_string(),
+            )),
+            Some(visible) => {
+                let port = data
+                    .get("port")
+                    .and_then(|p| p.as_u64())
+                    .and_then(|p| u16::try_from(p).ok());
+                // Un client local passe par la boucle locale (127.0.0.1 ou ::1, y compris
+                // l'IPv4 mappée en IPv6).
+                let local = match peer.ip() {
+                    std::net::IpAddr::V6(v6) => v6
+                        .to_ipv4_mapped()
+                        .map_or(v6.is_loopback(), |v4| v4.is_loopback()),
+                    ip => ip.is_loopback(),
+                };
+                network.set(visible, port, local).await
+            }
+        },
+        _ => return None,
+    };
+    Some(match reply {
+        Ok(v) => ServerMessage::ok(id, v),
+        Err((code, message)) => ServerMessage::err(id, code, message),
+    })
 }
 
 fn to_msg(m: &ServerMessage) -> Message {
@@ -40,7 +94,9 @@ fn to_msg(m: &ServerMessage) -> Message {
 async fn handle_client(
     engine: Arc<Engine>,
     stream: TcpStream,
+    peer: std::net::SocketAddr,
     token: Option<String>,
+    network: Arc<NetworkAccess>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let ws = tokio_tungstenite::accept_async(stream).await?;
     let (mut sink, mut source) = ws.split();
@@ -68,6 +124,9 @@ async fn handle_client(
         }
     });
 
+    // Si cette tâche est arrêtée de l'extérieur (fermeture de l'accès réseau), les
+    // tâches d'écriture et d'événements s'arrêtent avec elle : la connexion se ferme.
+    let mut guard = AbortOnDrop(vec![writer.abort_handle()]);
     let mut identified = false;
     let mut event_task: Option<tokio::task::JoinHandle<()>> = None;
 
@@ -125,6 +184,9 @@ async fn handle_client(
                             }
                         }
                     }));
+                    if let Some(t) = &event_task {
+                        guard.0.push(t.abort_handle());
+                    }
                 }
                 let _ = tx.send(ServerMessage::Identified {
                     client_id: client_id.clone(),
@@ -141,6 +203,14 @@ async fn handle_client(
                         "not_identified",
                         "envoie d'abord « identify »",
                     ));
+                    continue;
+                }
+                // Accès réseau : géré ici, parce qu'il dépend de la connexion (client
+                // local ou distant) et ouvre une écoute asynchrone.
+                if let Some(reply) =
+                    network_request(&network, &id, &request_type, &data, peer).await
+                {
+                    let _ = tx.send(reply);
                     continue;
                 }
                 // Les requêtes de sortie peuvent bloquer (lancement de processus) :
@@ -163,5 +233,17 @@ async fn handle_client(
     }
     drop(tx);
     let _ = writer.await;
+    guard.0.clear();
     Ok(())
+}
+
+/// Arrête des tâches à la destruction.
+struct AbortOnDrop(Vec<tokio::task::AbortHandle>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            h.abort();
+        }
+    }
 }
