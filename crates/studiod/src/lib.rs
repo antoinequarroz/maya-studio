@@ -13,4 +13,5 @@ pub mod engine;
 pub mod media;
 pub mod mixer;
 pub mod outputs;
+pub mod reconnect;
 pub mod server;

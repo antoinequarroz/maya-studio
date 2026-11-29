@@ -1381,3 +1381,33 @@ select:focus {
 .stat.warn {
   color: var(--warn);
 }
+
+/* Direct coupé, reconnexion automatique en cours (MAYA-115). */
+.badge-reconnect {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--warn);
+  color: #1b1300;
+  font: 700 10px/1.3 var(--font);
+  letter-spacing: 0.08em;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+.output-card.reconnecting {
+  border-color: var(--warn);
+}
+.output-card.reconnecting .dot.on {
+  background: var(--warn);
+  box-shadow: 0 0 8px var(--warn);
+}
+.reconnect-line {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--warn);
+  font-size: 12px;
+}
+.reconnect-line .reconnect-error {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

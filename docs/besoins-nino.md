@@ -42,7 +42,7 @@ Le pilote Maya actuel n'annonce que `record.directory`, `scene.thumbnails` et
 | 8 | Mettre l'enregistrement en pause et le reprendre | `PauseRecord`, `ResumeRecord`, `outputPaused` | `PauseRecording`, `ResumeRecording`, `paused` dans `GetOutputStatus`, événements `RecordingPaused` / `RecordingResumed` | ✅ v1.1 (ce ticket) |
 | 9 | Durée et taille de l'enregistrement en cours (contrôle qu'il avance) | `outputTimecode`, `outputBytes` | `duration_s` (pauses exclues), `bytes` | ✅ v1.1 (ce ticket) |
 | 10 | Envoyer le programme vers le relais local de la salle (aperçu, retour) | service RTMP personnalisé, `StartStream` | `StartStream` avec `url` | ✅ v1 |
-| 11 | Savoir si la diffusion se reconnecte | `outputReconnecting` | `reconnecting` dans `GetOutputStatus` | 🔜 MAYA-115 (reconnexion RTMP) |
+| 11 | Savoir si la diffusion se reconnecte | `outputReconnecting` | `reconnecting` dans `GetOutputStatus`, événements `OutputReconnecting` / `OutputReconnected` ; le studio se reconnecte seul | ✅ v1.2 (MAYA-115) |
 | 12 | Liste des micros, coupés ou non, avec leur volume, **indépendamment des scènes** | `GetInputList`, `GetInputMute`, `GetInputVolume` | Entrées audio globales : `GetAudioInputs` (domaine `studio.mixer`) | ✅ v1.1 (ce ticket) |
 | 13 | Couper et rétablir un micro (y compris les invités) | `SetInputMute` | `SetAudioInputMuted` (et `SetSourceMuted` pour une source de scène) | ✅ v1.1 (ce ticket) |
 | 14 | Niveaux de chaque micro environ 10 fois par seconde, même hors antenne, pour la réalisation automatique | événement `InputVolumeMeters` | `InputLevels`, nouveau tableau `inputs` (clé `input_id`) | ✅ v1.1 (ce ticket) |
@@ -93,5 +93,5 @@ Le pilote client est hors de ce ticket (epic E0.2). Pour référence :
 1. Pilote Maya de Nino mis à jour pour la v1.1 (epic E0.2).
 2. Lecture de médias pilotée (`MediaAction`, `GetMediaStatus`, `MediaEnded`).
 3. Source `browser` et retour vidéo pour les invités.
-4. État de reconnexion de la diffusion (MAYA-115), retour casque (MAYA-101),
+4. ~~État de reconnexion de la diffusion (MAYA-115)~~ (fait, v1.2), retour casque (MAYA-101),
    découverte mDNS (MAYA-102).

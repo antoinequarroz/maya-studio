@@ -106,6 +106,9 @@ pub enum Request {
         url: String,
         #[serde(default)]
         bitrate_kbps: Option<u32>,
+        /// Reconnexion automatique si la diffusion tombe (v1.2, vrai par défaut).
+        #[serde(default)]
+        reconnect: Option<bool>,
     },
     StopStream,
     GetOutputStatus,
@@ -410,6 +413,7 @@ fn execute(engine: &Engine, req: Request) -> Result<Value, ApiError> {
                 format,
                 fragmented,
                 bitrate_kbps,
+                reconnect: None,
             };
             return engine
                 .start_output(OutputKind::Record, opts)
@@ -418,10 +422,15 @@ fn execute(engine: &Engine, req: Request) -> Result<Value, ApiError> {
         StopRecording => return engine.stop_output(OutputKind::Record).map_err(output_err),
         PauseRecording => return engine.set_record_paused(true).map_err(output_err),
         ResumeRecording => return engine.set_record_paused(false).map_err(output_err),
-        StartStream { url, bitrate_kbps } => {
+        StartStream {
+            url,
+            bitrate_kbps,
+            reconnect,
+        } => {
             let opts = StartOptions {
                 target: Some(url),
                 bitrate_kbps,
+                reconnect,
                 ..Default::default()
             };
             return engine

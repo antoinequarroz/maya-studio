@@ -17,6 +17,7 @@ use crate::outputs::{
     self, AudioSink, Backend, EncoderChoice, Output, OutputKind, OutputSettings, RecordFormat,
     AUDIO_CHANNELS, DEFAULT_RECORD_BITRATE_KBPS, DEFAULT_STREAM_BITRATE_KBPS,
 };
+use crate::reconnect::{self, OnFailure, ReconnectPolicy, StallDetector};
 
 /// Période des événements `InputLevels`, en blocs de mixage (10 × 10 ms).
 const LEVELS_EVERY_BLOCKS: u64 = 10;
@@ -28,6 +29,8 @@ pub struct OutputConfig {
     pub encoder: EncoderChoice,
     pub record_bitrate_kbps: u32,
     pub stream_bitrate_kbps: u32,
+    /// Reconnexion automatique de la diffusion (MAYA-115).
+    pub reconnect: ReconnectPolicy,
 }
 
 impl Default for OutputConfig {
@@ -41,6 +44,7 @@ impl Default for OutputConfig {
             encoder: EncoderChoice::Auto,
             record_bitrate_kbps: DEFAULT_RECORD_BITRATE_KBPS,
             stream_bitrate_kbps: DEFAULT_STREAM_BITRATE_KBPS,
+            reconnect: ReconnectPolicy::default(),
         }
     }
 }
@@ -77,6 +81,16 @@ pub struct StartOptions {
     pub format: Option<RecordFormat>,
     pub fragmented: bool,
     pub bitrate_kbps: Option<u32>,
+    /// Reconnexion automatique de la diffusion (`true` si absent).
+    pub reconnect: Option<bool>,
+}
+
+/// Coupure de la diffusion pas encore close : la sortie a été reconnectée mais n'a
+/// pas encore tenu assez longtemps pour être considérée comme rétablie.
+#[derive(Debug, Clone, Copy)]
+struct Outage {
+    since: Instant,
+    attempts: u32,
 }
 
 struct ActiveOutput {
@@ -92,10 +106,25 @@ struct ActiveOutput {
     paused_since: Option<Instant>,
     /// Durée cumulée des pauses terminées.
     paused_total: Duration,
-    /// Images envoyées à la sortie (y compris celles qu'elle a dû perdre).
+    /// Images envoyées au pipeline actuel (y compris celles qu'il a dû perdre).
+    /// Repart de 0 à chaque reconnexion : le son est calé dessus.
     frames: u64,
+    /// Images envoyées aux pipelines précédents (avant les reconnexions).
+    frames_before: u64,
     format: Option<RecordFormat>,
     bitrate_kbps: u32,
+    /// Réglages de démarrage, réutilisés pour reconstruire le pipeline.
+    settings: OutputSettings,
+    /// Reconnexion automatique demandée pour cette sortie.
+    reconnect: bool,
+    /// Reconnexions réussies depuis le début du direct.
+    reconnects: u32,
+    /// Dernier démarrage ou dernière reconnexion du pipeline actuel.
+    connected_at: Instant,
+    /// Coupure précédente, tant que la reconnexion n'est pas confirmée.
+    outage: Option<Outage>,
+    /// Images perdues d'affilée (diffusion bloquée).
+    stall: StallDetector,
 }
 
 impl ActiveOutput {
@@ -107,7 +136,7 @@ impl ActiveOutput {
 
     /// Champs d'état communs à `GetOutputStatus` et `OutputStopped`.
     fn counters(&self, v: &mut Value) {
-        v["frames"] = json!(self.frames);
+        v["frames"] = json!(self.frames_before + self.frames);
         v["dropped_frames"] = json!(self.output.dropped_frames());
         v["duration_s"] = json!(self.duration().as_secs_f64());
         v["paused"] = json!(self.paused_since.is_some());
@@ -130,7 +159,54 @@ impl ActiveOutput {
         if let Some(f) = self.format {
             v["format"] = json!(f);
         }
+        if kind == OutputKind::Stream {
+            // Pipeline reconstruit mais reconnexion pas encore confirmée.
+            v["reconnecting"] = json!(self.outage.is_some());
+            v["reconnects"] = json!(self.reconnects);
+            if let Some(o) = self.outage {
+                v["attempt"] = json!(o.attempts);
+                v["outage_s"] = json!(o.since.elapsed().as_secs_f64());
+            }
+        }
         v
+    }
+}
+
+/// Diffusion coupée en attente de reconnexion : plus de pipeline, mais le direct
+/// continue (même heure de début, mêmes compteurs) pour les clients.
+struct Reconnecting {
+    /// Identifie la tâche de reconnexion en cours (une seule par sortie).
+    generation: u64,
+    settings: OutputSettings,
+    canvas: Canvas,
+    started: Instant,
+    frames: u64,
+    format: Option<RecordFormat>,
+    bitrate_kbps: u32,
+    encoder: String,
+    reconnects: u32,
+    outage: Outage,
+    last_error: String,
+}
+
+impl Reconnecting {
+    fn describe(&self, kind: OutputKind, backend: Backend) -> Value {
+        json!({
+            "output": kind,
+            "target": self.settings.target,
+            "backend": backend,
+            "encoder": self.encoder,
+            "bitrate_kbps": self.bitrate_kbps,
+            "frames": self.frames,
+            "dropped_frames": 0,
+            "duration_s": self.started.elapsed().as_secs_f64(),
+            "paused": false,
+            "reconnecting": true,
+            "reconnects": self.reconnects,
+            "attempt": self.outage.attempts,
+            "outage_s": self.outage.since.elapsed().as_secs_f64(),
+            "error": self.last_error,
+        })
     }
 }
 
@@ -141,11 +217,21 @@ struct Outputs {
     /// Emplacements réservés pendant la construction d'un pipeline, faite hors verrou
     /// pour ne pas bloquer la boucle de rendu ni les autres sorties.
     starting: HashSet<OutputKind>,
+    /// Diffusions coupées en cours de reconnexion.
+    reconnecting: HashMap<OutputKind, Reconnecting>,
+    next_generation: u64,
 }
 
 impl Outputs {
     fn is_idle(&self) -> bool {
-        self.active.is_empty() && self.starting.is_empty()
+        self.active.is_empty() && self.starting.is_empty() && self.reconnecting.is_empty()
+    }
+
+    /// La tâche de reconnexion `generation` est-elle toujours celle de `kind` ?
+    fn reconnecting_mut(&mut self, kind: OutputKind, generation: u64) -> Option<&mut Reconnecting> {
+        self.reconnecting
+            .get_mut(&kind)
+            .filter(|r| r.generation == generation)
     }
 }
 
@@ -453,7 +539,10 @@ impl Engine {
             if self.shutting_down.load(Ordering::SeqCst) {
                 return Err("shutting_down".into());
             }
-            if outputs.active.contains_key(&kind) || outputs.starting.contains(&kind) {
+            if outputs.active.contains_key(&kind)
+                || outputs.starting.contains(&kind)
+                || outputs.reconnecting.contains_key(&kind)
+            {
                 return Err("output_already_active".into());
             }
             outputs.starting.insert(kind);
@@ -499,17 +588,25 @@ impl Engine {
         // Construction et passage à PLAYING hors verrou : la boucle de rendu continue
         // d'alimenter les sorties déjà actives pendant ce temps.
         let output = outputs::start(self.output_config.backend, &settings)?;
+        let now = Instant::now();
         let active = ActiveOutput {
             audio: output.audio_sink(),
             audio_pos: 0,
             output,
             canvas,
-            started: Instant::now(),
+            started: now,
             paused_since: None,
             paused_total: Duration::ZERO,
             frames: 0,
+            frames_before: 0,
             format,
             bitrate_kbps,
+            settings,
+            reconnect: kind == OutputKind::Stream && opts.reconnect.unwrap_or(true),
+            reconnects: 0,
+            connected_at: now,
+            outage: None,
+            stall: StallDetector::default(),
         };
         let data = active.describe(kind, self.output_config.backend);
         {
@@ -547,7 +644,9 @@ impl Engine {
         let kinds: Vec<OutputKind> = {
             let outputs = self.outputs.lock().unwrap();
             self.shutting_down.store(true, Ordering::SeqCst);
-            outputs.active.keys().copied().collect()
+            let mut kinds: Vec<OutputKind> = outputs.active.keys().copied().collect();
+            kinds.extend(outputs.reconnecting.keys().copied());
+            kinds
         };
         kinds
             .into_iter()
@@ -556,13 +655,25 @@ impl Engine {
     }
 
     pub fn stop_output(&self, kind: OutputKind) -> Result<Value, String> {
-        let active = self
-            .outputs
-            .lock()
-            .unwrap()
-            .active
-            .remove(&kind)
-            .ok_or("output_not_active")?;
+        let active = {
+            let mut outputs = self.outputs.lock().unwrap();
+            match outputs.active.remove(&kind) {
+                Some(a) => a,
+                None => {
+                    // Arrêt pendant une reconnexion : pas de pipeline à finaliser, la
+                    // tâche de reconnexion voit qu'elle n'est plus d'actualité et s'arrête.
+                    let r = outputs
+                        .reconnecting
+                        .remove(&kind)
+                        .ok_or("output_not_active")?;
+                    drop(outputs);
+                    let mut data = r.describe(kind, self.output_config.backend);
+                    data["finalized"] = json!(true);
+                    self.emit("OutputStopped", data.clone());
+                    return Ok(data);
+                }
+            }
+        };
         let mut data = active.describe(kind, self.output_config.backend);
         active.counters(&mut data);
         let finalized = active.output.stop();
@@ -586,6 +697,11 @@ impl Engine {
                 v
             }
             None if outputs.starting.contains(&k) => json!({ "active": false, "starting": true }),
+            None if outputs.reconnecting.contains_key(&k) => {
+                let mut v = outputs.reconnecting[&k].describe(k, backend);
+                v["active"] = json!(true);
+                v
+            }
             None => json!({ "active": false }),
         };
         json!({
@@ -635,14 +751,238 @@ impl Engine {
         !self.outputs.lock().unwrap().active.is_empty()
     }
 
-    /// Arrête les sorties en échec et prévient les clients.
-    fn fail_outputs(&self, failed: Vec<(OutputKind, String)>) {
+    /// Traite les sorties en échec : une diffusion établie passe en reconnexion
+    /// (voir [`crate::reconnect`]) ; les autres sont arrêtées et les clients prévenus.
+    fn fail_outputs(self: &Arc<Self>, failed: Vec<(OutputKind, String)>) {
+        let policy = self.output_config.reconnect;
         for (kind, error) in failed {
-            tracing::warn!(?kind, %error, "sortie en échec");
+            let mut outputs = self.outputs.lock().unwrap();
             // La boucle de rendu et le mixeur détectent la même erreur : seul le
-            // thread qui retire effectivement la sortie prévient les clients.
-            if self.stop_output(kind).is_ok() {
-                self.emit("OutputFailed", json!({ "output": kind, "error": error }));
+            // thread qui trouve encore la sortie la traite.
+            let Some(active) = outputs.active.get(&kind) else {
+                continue;
+            };
+            let decision = if active.reconnect && !self.shutting_down.load(Ordering::SeqCst) {
+                match reconnect::on_failure(
+                    &policy,
+                    active.connected_at.elapsed(),
+                    active.outage.is_some(),
+                ) {
+                    OnFailure::ContinueOutage
+                        if active
+                            .outage
+                            .is_some_and(|o| policy.should_give_up(o.since.elapsed())) =>
+                    {
+                        OnFailure::Fail
+                    }
+                    d => d,
+                }
+            } else {
+                OnFailure::Fail
+            };
+            if decision == OnFailure::Fail {
+                let mut data = json!({ "output": kind, "error": error });
+                // Abandon d'une reconnexion pas encore confirmée.
+                if let Some(o) = active.outage {
+                    data["attempts"] = json!(o.attempts);
+                    data["outage_s"] = json!(o.since.elapsed().as_secs_f64());
+                }
+                drop(outputs);
+                tracing::warn!(?kind, %error, "sortie en échec");
+                if self.stop_output(kind).is_ok() {
+                    self.emit("OutputFailed", data);
+                }
+                continue;
+            }
+            let active = outputs.active.remove(&kind).expect("sortie présente");
+            let outage = match (decision, active.outage) {
+                (OnFailure::ContinueOutage, Some(o)) => o,
+                _ => Outage {
+                    since: Instant::now(),
+                    attempts: 0,
+                },
+            };
+            outputs.next_generation += 1;
+            let generation = outputs.next_generation;
+            let frames = active.frames_before + active.frames;
+            let reconnecting = Reconnecting {
+                generation,
+                settings: active.settings.clone(),
+                canvas: active.canvas,
+                started: active.started,
+                frames,
+                format: active.format,
+                bitrate_kbps: active.bitrate_kbps,
+                encoder: active.output.encoder().to_string(),
+                reconnects: active.reconnects,
+                outage,
+                last_error: error.clone(),
+            };
+            outputs.reconnecting.insert(kind, reconnecting);
+            drop(outputs);
+            let retry_in = policy.delay(outage.attempts + 1);
+            tracing::warn!(
+                ?kind,
+                %error,
+                retry_in_ms = retry_in.as_millis() as u64,
+                "diffusion coupée, reconnexion"
+            );
+            self.emit(
+                "OutputReconnecting",
+                json!({
+                    "output": kind,
+                    "error": error,
+                    "attempt": outage.attempts + 1,
+                    "retry_in_ms": retry_in.as_millis() as u64,
+                    "outage_s": outage.since.elapsed().as_secs_f64(),
+                }),
+            );
+            let engine = Arc::clone(self);
+            let old = active.output;
+            std::thread::Builder::new()
+                .name("reconnexion".into())
+                .spawn(move || engine.reconnect_loop(kind, generation, old))
+                .expect("thread de reconnexion");
+        }
+    }
+
+    /// Confirme la reconnexion d'une diffusion qui tient depuis `stable_after` :
+    /// renvoie les données de `OutputReconnected`, une seule fois.
+    fn confirm_reconnection(&self, kind: OutputKind, active: &mut ActiveOutput) -> Option<Value> {
+        let policy = &self.output_config.reconnect;
+        if active.outage.is_none() || !policy.is_stable(active.connected_at.elapsed()) {
+            return None;
+        }
+        let outage = active.outage.take()?;
+        active.reconnects += 1;
+        let mut data = active.describe(kind, self.output_config.backend);
+        data["attempt"] = json!(outage.attempts);
+        // Durée de la coupure : de la panne au nouveau pipeline.
+        data["outage_s"] = json!(active
+            .connected_at
+            .saturating_duration_since(outage.since)
+            .as_secs_f64());
+        tracing::info!(?kind, attempts = outage.attempts, "diffusion reconnectée");
+        Some(data)
+    }
+
+    /// Tâche de reconnexion d'une diffusion coupée : attend le délai, reconstruit
+    /// le pipeline avec les mêmes réglages, recommence jusqu'au succès, à l'arrêt
+    /// de la sortie par un client ou à l'abandon.
+    fn reconnect_loop(self: Arc<Self>, kind: OutputKind, generation: u64, old: Box<dyn Output>) {
+        let policy = self.output_config.reconnect;
+        let backend = self.output_config.backend;
+        // L'ancien pipeline est en erreur : on le libère hors des threads temps réel.
+        if let Err(e) = old.stop() {
+            tracing::debug!(?kind, error = %e, "ancien pipeline de diffusion libéré");
+        }
+        loop {
+            let (attempt, settings) = {
+                let mut outputs = self.outputs.lock().unwrap();
+                if self.shutting_down.load(Ordering::SeqCst) {
+                    return;
+                }
+                let Some(r) = outputs.reconnecting_mut(kind, generation) else {
+                    return;
+                };
+                r.outage.attempts += 1;
+                (r.outage.attempts, r.settings.clone())
+            };
+            let deadline = Instant::now() + policy.delay(attempt);
+            loop {
+                let now = Instant::now();
+                if now >= deadline {
+                    break;
+                }
+                std::thread::sleep((deadline - now).min(Duration::from_millis(50)));
+                let mut outputs = self.outputs.lock().unwrap();
+                if outputs.reconnecting_mut(kind, generation).is_none() {
+                    return;
+                }
+            }
+            let result = outputs::start(backend, &settings);
+            let mut outputs = self.outputs.lock().unwrap();
+            let current = !self.shutting_down.load(Ordering::SeqCst)
+                && outputs.reconnecting_mut(kind, generation).is_some();
+            match result {
+                Ok(output) if !current => {
+                    drop(outputs);
+                    let _ = output.stop();
+                    return;
+                }
+                Err(_) if !current => return,
+                Ok(output) => {
+                    let r = outputs
+                        .reconnecting
+                        .remove(&kind)
+                        .expect("reconnexion en cours");
+                    let now = Instant::now();
+                    let active = ActiveOutput {
+                        audio: output.audio_sink(),
+                        audio_pos: 0,
+                        output,
+                        canvas: r.canvas,
+                        started: r.started,
+                        paused_since: None,
+                        paused_total: Duration::ZERO,
+                        frames: 0,
+                        frames_before: r.frames,
+                        format: r.format,
+                        bitrate_kbps: r.bitrate_kbps,
+                        settings: r.settings,
+                        reconnect: true,
+                        reconnects: r.reconnects,
+                        connected_at: now,
+                        // Confirmée par la boucle de rendu après `stable_after`.
+                        outage: Some(r.outage),
+                        stall: StallDetector::default(),
+                    };
+                    outputs.active.insert(kind, active);
+                    drop(outputs);
+                    tracing::info!(?kind, attempt, "pipeline de diffusion reconstruit");
+                    return;
+                }
+                Err(error) => {
+                    let r = outputs
+                        .reconnecting_mut(kind, generation)
+                        .expect("reconnexion en cours");
+                    r.last_error = error.clone();
+                    let outage = r.outage.since.elapsed();
+                    if policy.should_give_up(outage) {
+                        let r = outputs
+                            .reconnecting
+                            .remove(&kind)
+                            .expect("reconnexion en cours");
+                        drop(outputs);
+                        tracing::warn!(?kind, %error, attempt, "reconnexion abandonnée");
+                        let mut data = r.describe(kind, backend);
+                        data["finalized"] = json!(false);
+                        self.emit("OutputStopped", data);
+                        self.emit(
+                            "OutputFailed",
+                            json!({
+                                "output": kind,
+                                "error": error,
+                                "attempts": attempt,
+                                "outage_s": outage.as_secs_f64(),
+                            }),
+                        );
+                        return;
+                    }
+                    drop(outputs);
+                    let retry_in = policy.delay(attempt + 1);
+                    tracing::warn!(?kind, %error, attempt, "échec de la reconnexion");
+                    self.emit(
+                        "OutputReconnecting",
+                        json!({
+                            "output": kind,
+                            "error": error,
+                            "attempt": attempt + 1,
+                            "retry_in_ms": retry_in.as_millis() as u64,
+                            "outage_s": outage.as_secs_f64(),
+                        }),
+                    );
+                }
             }
         }
     }
@@ -656,6 +996,7 @@ impl Engine {
         std::thread::Builder::new()
             .name("render".into())
             .spawn(move || {
+                let stall_frames = |fps| engine.output_config.reconnect.stall_frames(fps);
                 let mut buf = Vec::new();
                 let mut next = Instant::now();
                 loop {
@@ -678,6 +1019,7 @@ impl Engine {
                             &mut buf,
                         );
                         let mut failed = Vec::new();
+                        let mut confirmed = Vec::new();
                         {
                             let mut outputs = engine.outputs.lock().unwrap();
                             for (kind, active) in outputs.active.iter_mut() {
@@ -692,7 +1034,32 @@ impl Engine {
                                 }
                                 // Le son est poussé par le mixeur, calé sur ce compteur.
                                 active.frames += 1;
+                                // Diffusion bloquée (plus rien ne part, sans erreur) :
+                                // traitée comme une coupure.
+                                if *kind == OutputKind::Stream {
+                                    let lost = active.stall.observe(active.output.dropped_frames());
+                                    if lost >= stall_frames(canvas.fps) {
+                                        failed.push((
+                                            *kind,
+                                            format!(
+                                                "stalled: aucune image transmise depuis {} s",
+                                                engine
+                                                    .output_config
+                                                    .reconnect
+                                                    .stall_after
+                                                    .as_secs()
+                                            ),
+                                        ));
+                                    } else if let Some(data) =
+                                        engine.confirm_reconnection(*kind, active)
+                                    {
+                                        confirmed.push(data);
+                                    }
+                                }
                             }
+                        }
+                        for data in confirmed {
+                            engine.emit("OutputReconnected", data);
                         }
                         engine.fail_outputs(failed);
                     }
@@ -712,7 +1079,7 @@ impl Engine {
 
     /// Pousse un bloc mixé dans l'entrée audio de chaque sortie active, calé sur
     /// l'horodatage vidéo de la sortie (voir [`mixer::plan_block`]).
-    fn push_mixed_audio(&self, block: &[i16]) {
+    fn push_mixed_audio(self: &Arc<Self>, block: &[i16]) {
         let mut failed = Vec::new();
         {
             let mut outputs = self.outputs.lock().unwrap();

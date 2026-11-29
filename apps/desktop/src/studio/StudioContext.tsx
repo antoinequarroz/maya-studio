@@ -11,6 +11,9 @@ import {
   type CaptureState,
   isCaptureKind,
   type OutputStatus,
+  type OutputFailedData,
+  type OutputReconnectedData,
+  type OutputReconnectingData,
   type Source,
   type SourceFailedData,
   type SourceStartedData,
@@ -68,9 +71,34 @@ export function useStudio(): StudioContextValue {
   return v;
 }
 
-const OUTPUT_EVENTS = new Set(["OutputStarted", "OutputStopped", "OutputFailed"]);
+const OUTPUT_EVENTS = new Set([
+  "OutputStarted",
+  "OutputStopped",
+  "OutputFailed",
+  "OutputReconnecting",
+  "OutputReconnected",
+]);
 /** Événements fréquents sans effet sur l'état du studio : lus directement par le mixeur. */
 const HIGH_RATE_EVENTS = new Set(["InputLevels"]);
+
+/** Durée de coupure lisible : « 12 s », « 2 min 5 s ». */
+export function formatOutage(seconds: number | undefined): string {
+  const s = Math.max(0, Math.round(seconds ?? 0));
+  if (s < 60) return `${s} s`;
+  const m = Math.floor(s / 60);
+  const rest = s % 60;
+  return rest ? `${m} min ${rest} s` : `${m} min`;
+}
+
+/** Message d'une sortie arrêtée seule, reconnexion abandonnée comprise. */
+export function describeOutputFailed(d: OutputFailedData): string {
+  const label = d.output === "record" ? "Enregistrement" : "Direct";
+  if (d.attempts) {
+    const tries = d.attempts > 1 ? `${d.attempts} tentatives` : "1 tentative";
+    return `${label} interrompu : reconnexion impossible après ${tries} (${formatOutage(d.outage_s)}). ${d.error}`;
+  }
+  return `${label} interrompu : ${d.error}`;
+}
 
 /** Libellés français des erreurs les plus courantes (le message du serveur sert sinon). */
 function describeError(e: unknown): string {
@@ -201,8 +229,16 @@ export function StudioProvider({ client, url, children }: { client: StudioClient
       if (OUTPUT_EVENTS.has(ev.type)) {
         void refreshOutputs();
         if (ev.type === "OutputFailed") {
-          const d = data as { output: string; error: string };
-          notify("error", `${d.output === "record" ? "Enregistrement" : "Direct"} interrompu : ${d.error}`);
+          const d = data as OutputFailedData;
+          notify("error", describeOutputFailed(d));
+        } else if (ev.type === "OutputReconnecting") {
+          // Une seule alerte par coupure : les tentatives suivantes s'affichent dans le panneau.
+          if ((data as OutputReconnectingData).attempt === 1) {
+            notify("error", "Direct coupé : reconnexion automatique en cours…");
+          }
+        } else if (ev.type === "OutputReconnected") {
+          const d = data as OutputReconnectedData;
+          notify("info", `Direct rétabli après ${formatOutage(d.outage_s)}.`);
         }
       }
     });

@@ -6,6 +6,7 @@ use studiod::engine::{self, OutputConfig};
 use studiod::outputs::{
     Backend, EncoderChoice, DEFAULT_RECORD_BITRATE_KBPS, DEFAULT_STREAM_BITRATE_KBPS,
 };
+use studiod::reconnect::ReconnectPolicy;
 use studiod::server;
 
 #[derive(Parser)]
@@ -44,6 +45,10 @@ struct Args {
     /// Débit vidéo de la diffusion, en kbit/s.
     #[arg(long, default_value_t = DEFAULT_STREAM_BITRATE_KBPS)]
     stream_bitrate: u32,
+    /// Durée maximale de reconnexion d'une diffusion coupée, en secondes, avant
+    /// d'abandonner (OutputFailed). 0 désactive la reconnexion automatique.
+    #[arg(long, default_value_t = 300)]
+    stream_reconnect_timeout: u64,
     /// S'arrêter quand l'entrée standard se ferme. À utiliser quand studiod est lancé
     /// par une autre app (sidecar) qui garde le côté écriture du tube : si cette app
     /// meurt, même brutalement, le système ferme le tube et le moteur s'arrête aussi.
@@ -81,6 +86,10 @@ async fn main() -> std::io::Result<()> {
         encoder: args.encoder,
         record_bitrate_kbps: args.record_bitrate,
         stream_bitrate_kbps: args.stream_bitrate,
+        reconnect: ReconnectPolicy {
+            give_up_after: std::time::Duration::from_secs(args.stream_reconnect_timeout),
+            ..ReconnectPolicy::default()
+        },
     };
     check_backend(&output_config)?;
 

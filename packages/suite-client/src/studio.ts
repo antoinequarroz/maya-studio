@@ -187,6 +187,41 @@ export interface OutputState extends Partial<Omit<OutputStartedData, "output">> 
   paused?: boolean;
   /** Taille actuelle du fichier enregistré, en octets (enregistrement seulement). */
   bytes?: number;
+  /**
+   * Diffusion coupée en cours de reconnexion (v1.2) : le direct reste `active`,
+   * le studio réessaie seul. Absent avec un moteur plus ancien.
+   */
+  reconnecting?: boolean;
+  /** Reconnexions réussies depuis le début du direct (v1.2). */
+  reconnects?: number;
+  /** Pendant une reconnexion : numéro de la tentative en cours. */
+  attempt?: number;
+  /** Pendant une reconnexion : durée de la coupure, en secondes. */
+  outage_s?: number;
+  /** Pendant une reconnexion : dernière erreur. */
+  error?: string;
+}
+
+/** Données de `OutputReconnecting` (v1.2) : diffusion coupée, nouvelle tentative prévue. */
+export interface OutputReconnectingData {
+  output: "stream";
+  error: string;
+  /** Numéro de la prochaine tentative (1 = première). */
+  attempt: number;
+  /** Délai avant cette tentative, en ms. */
+  retry_in_ms: number;
+  /** Durée de la coupure jusqu'ici, en secondes. */
+  outage_s: number;
+}
+
+/** Données de `OutputReconnected` (v1.2) : la diffusion a repris et tient. */
+export interface OutputReconnectedData extends OutputStartedData {
+  reconnecting: false;
+  reconnects: number;
+  /** Tentatives qu'il a fallu. */
+  attempt: number;
+  /** Durée de la coupure, en secondes. */
+  outage_s: number;
 }
 
 /** Données de `PauseRecording` / `ResumeRecording`, `RecordingPaused` / `RecordingResumed`. */
@@ -228,6 +263,8 @@ export interface StartStreamData {
   url: string;
   /** Débit vidéo en kbit/s (100 à 100000). */
   bitrate_kbps?: number;
+  /** Reconnexion automatique si la diffusion tombe (v1.2, `true` par défaut). */
+  reconnect?: boolean;
 }
 
 /** Un encodeur H.264 connu du moteur (`GetEncoders`). */
@@ -316,6 +353,10 @@ export type AudioInputPatch = {
 export interface OutputFailedData {
   output: OutputKind;
   error: string;
+  /** Reconnexion abandonnée (v1.2) : tentatives faites. */
+  attempts?: number;
+  /** Reconnexion abandonnée (v1.2) : durée de la coupure, en secondes. */
+  outage_s?: number;
 }
 
 /** Données de `UpdateSource` : seuls les champs présents changent. */
@@ -422,6 +463,8 @@ export interface StudioEvents {
   OutputStarted: OutputStartedData;
   OutputStopped: OutputStoppedData;
   OutputFailed: OutputFailedData;
+  OutputReconnecting: OutputReconnectingData;
+  OutputReconnected: OutputReconnectedData;
   RecordingPaused: RecordingPauseData;
   RecordingResumed: RecordingPauseData;
   AudioInputCreated: { input: AudioInput };
@@ -508,6 +551,8 @@ export const STUDIO_EVENTS: readonly StudioEventType[] = Object.freeze([
   "OutputStarted",
   "OutputStopped",
   "OutputFailed",
+  "OutputReconnecting",
+  "OutputReconnected",
   "RecordingPaused",
   "RecordingResumed",
   "AudioInputCreated",
