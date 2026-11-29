@@ -424,6 +424,37 @@ son identifiant dans `source_id`.
 Codes d'erreur : `input_not_found`, `input_name_taken`, `invalid_input_kind`,
 `invalid_volume`, `invalid_meta`.
 
+### `studio.network` *(v1.2)*
+
+« Visible sur le réseau » à la demande. Un studio lancé sur `127.0.0.1` (cas de l'app
+desktop) n'est pas joignable depuis une autre machine ; ce domaine lui ouvre une **seconde**
+écoute sur `0.0.0.0` sans le relancer (l'interface reste connectée, les scènes et les sorties
+continuent).
+
+| Requête | Données | Réponse |
+|---|---|---|
+| `GetNetworkAccess` | — | état (ci-dessous) |
+| `SetNetworkAccess` | `visible` (booléen), `port` optionnel (4460 par défaut) | état |
+
+```json
+{"visible":true,"port":4460,"urls":["ws://192.168.1.20:4460"],"announced":true,
+ "fixed":false,"name":"Maya Studio (mac-antoine)","token_required":true}
+```
+
+- L'écoute réseau exige **le même jeton** que l'écoute locale. Un studio sans jeton refuse
+  de s'ouvrir (`token_required`).
+- Seul un client connecté en local (adresse de bouclage) peut appeler `SetNetworkAccess`
+  (`forbidden` sinon) : un poste distant ne peut ni ouvrir ni fermer l'accès.
+- Si le port 4460 est pris et qu'aucun `port` n'est demandé, un port libre est pris : les
+  clients le trouvent par mDNS. Un `port` explicite indisponible donne `network_error`.
+- Ouvert, le studio est annoncé en mDNS (sauf `--mdns off`). Fermé, l'écoute réseau
+  s'arrête, **les clients distants sont coupés** et l'annonce est retirée.
+- `fixed: true` : `studiod` a été lancé avec `--listen 0.0.0.0:…`, l'accès réseau est
+  permanent (`SetNetworkAccess` répond `network_fixed`).
+- Événement `NetworkAccessChanged` (mêmes données) à chaque ouverture ou fermeture.
+- L'accès n'est jamais ouvert au démarrage : l'app desktop le laisse fermé à chaque
+  lancement, et le jeton y est tiré au hasard à chaque lancement.
+
 ### `studio.preview`
 
 | Requête | Données |

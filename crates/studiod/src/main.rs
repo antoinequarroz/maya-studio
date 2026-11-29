@@ -4,6 +4,7 @@ use clap::Parser;
 use studio_core::{Canvas, SourceKind, Studio, Transform};
 use studiod::discovery::{self, MdnsMode};
 use studiod::engine::{self, OutputConfig};
+use studiod::network::NetworkAccess;
 use studiod::outputs::{
     Backend, EncoderChoice, DEFAULT_RECORD_BITRATE_KBPS, DEFAULT_STREAM_BITRATE_KBPS,
 };
@@ -133,35 +134,42 @@ async fn main() -> std::io::Result<()> {
         }
     };
     let listener = tokio::net::TcpListener::bind(&args.listen).await?;
-    // Annonce sur le réseau une fois le port pris ; retirée à l'arrêt (drop).
-    let _announcer = match listener.local_addr() {
-        Ok(addr) => {
-            let what = discovery::Announcement {
-                app: "studio".into(),
-                version: env!("CARGO_PKG_VERSION").into(),
-                name: args.name.clone().unwrap_or_else(discovery::default_name),
-                auth: args.token.is_some(),
-            };
-            match discovery::announce(addr, args.mdns, &what) {
-                Ok(Some(a)) => {
-                    tracing::info!(name = %what.name, service = %a.fullname(), "studio annoncé en mDNS");
-                    Some(a)
-                }
-                Ok(None) => {
-                    tracing::info!("pas d'annonce mDNS (écoute locale seulement ; --listen 0.0.0.0:4460 pour le réseau)");
-                    None
-                }
-                Err(e) => {
-                    // Pas bloquant : on se connecte toujours en saisissant l'adresse.
-                    tracing::warn!(error = %e, "annonce mDNS impossible");
-                    None
-                }
-            }
-        }
-        Err(_) => None,
+    let what = discovery::Announcement {
+        app: "studio".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        name: args.name.clone().unwrap_or_else(discovery::default_name),
+        auth: args.token.is_some(),
     };
+    let main_addr = listener.local_addr().ok();
+    // Annonce sur le réseau une fois le port pris ; retirée à l'arrêt (drop).
+    let _announcer = match main_addr.map(|addr| discovery::announce(addr, args.mdns, &what)) {
+        Some(Ok(Some(a))) => {
+            tracing::info!(name = %what.name, service = %a.fullname(), "studio annoncé en mDNS");
+            Some(a)
+        }
+        Some(Ok(None)) => {
+            tracing::info!(
+                "pas d'annonce mDNS (écoute locale seulement ; SetNetworkAccess ou --listen 0.0.0.0:4460 pour le réseau)"
+            );
+            None
+        }
+        Some(Err(e)) => {
+            // Pas bloquant : on se connecte toujours en saisissant l'adresse.
+            tracing::warn!(error = %e, "annonce mDNS impossible");
+            None
+        }
+        None => None,
+    };
+    // « Visible sur le réseau » à la demande (studio.network), même jeton.
+    let network = NetworkAccess::new(
+        std::sync::Arc::clone(&engine),
+        args.token.clone(),
+        args.mdns,
+        what,
+        main_addr,
+    );
     let result = tokio::select! {
-        r = server::serve_listener(std::sync::Arc::clone(&engine), listener, args.token) => r,
+        r = server::serve_listener(std::sync::Arc::clone(&engine), listener, args.token, std::sync::Arc::clone(&network)) => r,
         signal = shutdown_signal() => {
             tracing::info!(%signal, "arrêt demandé, finalisation des sorties");
             Ok(())
@@ -171,6 +179,8 @@ async fn main() -> std::io::Result<()> {
             Ok(())
         }
     };
+    // Plus de clients distants ni d'annonce pendant l'arrêt.
+    network.close().await;
     // Sans cela, un MP4 non fragmenté en cours resterait illisible (atome moov absent).
     let stopped = tokio::task::spawn_blocking(move || {
         let stopped = engine.shutdown_outputs();

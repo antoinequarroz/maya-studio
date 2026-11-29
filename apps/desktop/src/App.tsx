@@ -154,7 +154,7 @@ function Connected({ target, onFatal }: { target: StudioTarget; onFatal: (messag
   );
   useEffect(() => connectWatchingFatal(client, onFatal), [client, onFatal]);
   return (
-    <StudioProvider client={client} url={target.url}>
+    <StudioProvider client={client} url={target.url} token={target.token}>
       <Workspace />
     </StudioProvider>
   );

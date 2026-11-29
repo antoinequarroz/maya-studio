@@ -4,6 +4,7 @@ import type { EncodersInfo, OutputState, RecordFormat } from "@suite-media/clien
 import { useState } from "react";
 import { formatOutage, useStudio } from "../studio/StudioContext";
 import { IconBroadcast, IconRecord, IconStop } from "./Icons";
+import { NetworkCard } from "./NetworkCard";
 
 const STREAM_URL_KEY = "maya-studio.stream-url";
 const RECORD_FORMAT_KEY = "maya-studio.record-format";
@@ -287,6 +288,7 @@ export function OutputsPanel() {
             {streaming ? "Arrêter le direct" : "Démarrer le direct"}
           </button>
         </div>
+        <NetworkCard />
       </div>
     </section>
   );

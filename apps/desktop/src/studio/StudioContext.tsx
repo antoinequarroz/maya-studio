@@ -42,6 +42,8 @@ export type CaptureStatus =
 export interface StudioContextValue {
   client: StudioClient;
   url: string;
+  /** Jeton du moteur (absent pour un studio sans jeton). */
+  token?: string;
   connection: ConnectionState;
   info: ConnectionInfo | null;
   state: StudioState | null;
@@ -132,7 +134,18 @@ function fromSnapshot(c: CaptureState): CaptureStatus {
     : { state: c.state };
 }
 
-export function StudioProvider({ client, url, children }: { client: StudioClient; url: string; children: ReactNode }) {
+export function StudioProvider({
+  client,
+  url,
+  token,
+  children,
+}: {
+  client: StudioClient;
+  url: string;
+  /** Jeton du moteur, à donner aux autres postes quand le studio est visible sur le réseau. */
+  token?: string;
+  children: ReactNode;
+}) {
   const [connection, setConnection] = useState<ConnectionState>(client.state);
   const [info, setInfo] = useState<ConnectionInfo | null>(client.info);
   const [state, setState] = useState<StudioState | null>(null);
@@ -316,8 +329,8 @@ export function StudioProvider({ client, url, children }: { client: StudioClient
   );
 
   const value = useMemo<StudioContextValue>(
-    () => ({ client, url, connection, info, state, outputs, encoders, captures, toasts, dismissToast, notify, run }),
-    [client, url, connection, info, state, outputs, encoders, captures, toasts, dismissToast, notify, run],
+    () => ({ client, url, token, connection, info, state, outputs, encoders, captures, toasts, dismissToast, notify, run }),
+    [client, url, token, connection, info, state, outputs, encoders, captures, toasts, dismissToast, notify, run],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

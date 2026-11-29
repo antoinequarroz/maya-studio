@@ -1411,3 +1411,42 @@ select:focus {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Accès réseau (« Visible sur le réseau »). */
+.network-switch {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.network-switch input {
+  margin-top: 3px;
+  accent-color: var(--program);
+}
+.network-switch > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.network-details {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.network-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+/* Le panneau est étroit : l'adresse passe à la ligne plutôt que d'être coupée. */
+.network-row .mono {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+.network-row .button {
+  padding-inline: 6px;
+}

@@ -170,6 +170,7 @@ pub const CAPABILITIES: &[&str] = &[
     "studio.inputs",
     "studio.audio",
     "studio.mixer",
+    "studio.network",
 ];
 
 pub const REQUESTS: &[&str] = &[
@@ -209,7 +210,13 @@ pub const REQUESTS: &[&str] = &[
     "UpdateAudioInput",
     "SetAudioInputVolume",
     "SetAudioInputMuted",
+    "GetNetworkAccess",
+    "SetNetworkAccess",
 ];
+
+/// Requêtes traitées par le serveur WebSocket lui-même (elles dépendent de la
+/// connexion du client), voir `server::network_request`.
+const SERVER_REQUESTS: &[&str] = &["GetNetworkAccess", "SetNetworkAccess"];
 
 /// Erreur renvoyée au client : (code, message).
 pub type ApiError = (String, String);
@@ -253,6 +260,12 @@ pub fn handle(engine: &Engine, request_type: &str, data: Value) -> Result<Value,
         return Err((
             "unknown_request".into(),
             format!("requête inconnue : {request_type}"),
+        ));
+    }
+    if SERVER_REQUESTS.contains(&request_type) {
+        return Err((
+            "not_supported".into(),
+            format!("{request_type} n'est disponible que par l'API WebSocket"),
         ));
     }
     let mut envelope = json!({ "type": request_type });

@@ -23,6 +23,7 @@ gstreamer-app = { workspace = true, optional = true }
 gstreamer-video = { workspace = true, optional = true }
 mdns-sd = "0.22.0"
 gethostname = "1.1.0"
+if-addrs = "0.15"
 
 [features]
 default = ["gstreamer"]
