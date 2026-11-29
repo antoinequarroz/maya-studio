@@ -16,7 +16,19 @@ static NEXT_CLIENT: AtomicU64 = AtomicU64::new(1);
 
 pub async fn serve(engine: Arc<Engine>, addr: &str, token: Option<String>) -> std::io::Result<()> {
     let listener = TcpListener::bind(addr).await?;
-    tracing::info!("API WebSocket à l'écoute sur ws://{addr}");
+    serve_listener(engine, listener, token).await
+}
+
+/// Sert l'API sur un port déjà ouvert : l'appelant peut ainsi annoncer le studio
+/// (mDNS) seulement une fois le port réellement pris, avec son vrai numéro.
+pub async fn serve_listener(
+    engine: Arc<Engine>,
+    listener: TcpListener,
+    token: Option<String>,
+) -> std::io::Result<()> {
+    if let Ok(addr) = listener.local_addr() {
+        tracing::info!("API WebSocket à l'écoute sur ws://{addr}");
+    }
     loop {
         let (stream, peer) = listener.accept().await?;
         let engine = Arc::clone(&engine);

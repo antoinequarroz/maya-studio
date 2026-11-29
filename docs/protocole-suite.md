@@ -98,7 +98,25 @@ traiter dans une seule boucle.
 
 - Ports par défaut : Studio `4460`, Nino `4461` (les nouvelles apps prennent les suivants).
 - Sur le réseau local, chaque app s'annonce en mDNS / Bonjour sous `_suitemedia._tcp`
-  avec les champs TXT `app`, `version`, `protocol` *(à implémenter, ticket dédié)*.
+  *(v1.2, fait pour le studio)*. Nom d'instance : le nom affiché de l'app, unique sur le
+  réseau (« Maya Studio (mac-antoine) »). Champs TXT :
+
+  | Champ | Exemple | Sens |
+  |---|---|---|
+  | `app` | `studio` | identifiant de l'app (`studio`, `nino`…) |
+  | `version` | `0.1.0` | version de l'app |
+  | `protocol` | `1` | version majeure du protocole |
+  | `name` | `Maya Studio (mac-antoine)` | nom affiché |
+  | `auth` | `1` | `1` si un jeton est exigé à l'identification (le jeton n'est jamais annoncé) |
+
+  Le client se connecte à `ws://<adresse>:<port>` avec l'adresse et le port de l'annonce.
+- `studiod` s'annonce dès que son API écoute au-delà du bouclage (`--listen 0.0.0.0:4460`
+  ou une adresse du réseau) ; sur `127.0.0.1` (défaut, et app desktop) il ne s'annonce pas,
+  puisqu'on ne peut pas le joindre depuis une autre machine. Options : `--mdns auto|on|off`,
+  `--name` pour le nom affiché. L'annonce est retirée (paquet « goodbye ») à l'arrêt.
+- `studiod --discover [secondes]` liste les apps de la suite trouvées sur le réseau, une
+  ligne JSON par app (`name`, `app`, `version`, `protocol`, `auth`, `host`, `port`,
+  `addresses`, `url`).
 
 ## Versionnement
 
@@ -430,4 +448,3 @@ avec la v1.
   `ended`, `stopped`, plus `position_ms`, `duration_ms`), événement `MediaEnded`.
 - **Invités à distance** : type de source `browser` (page web avec son), sortie
   « retour vidéo » pour les invités, réglage de retour casque par source (avec MAYA-101).
-- **Découverte** : annonce mDNS `_suitemedia._tcp` (MAYA-102).

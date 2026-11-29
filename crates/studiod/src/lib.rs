@@ -7,6 +7,7 @@ pub mod api;
 pub mod captures;
 #[cfg(feature = "gstreamer")]
 pub mod devices;
+pub mod discovery;
 #[cfg(feature = "gstreamer")]
 pub mod encoders;
 pub mod engine;

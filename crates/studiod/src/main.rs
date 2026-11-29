@@ -2,6 +2,7 @@
 
 use clap::Parser;
 use studio_core::{Canvas, SourceKind, Studio, Transform};
+use studiod::discovery::{self, MdnsMode};
 use studiod::engine::{self, OutputConfig};
 use studiod::outputs::{
     Backend, EncoderChoice, DEFAULT_RECORD_BITRATE_KBPS, DEFAULT_STREAM_BITRATE_KBPS,
@@ -54,6 +55,17 @@ struct Args {
     /// meurt, même brutalement, le système ferme le tube et le moteur s'arrête aussi.
     #[arg(long)]
     exit_on_stdin_eof: bool,
+    /// Annonce mDNS / Bonjour `_suitemedia._tcp` pour que Nino et les autres apps
+    /// trouvent le studio : `auto` (si l'écoute dépasse 127.0.0.1), `on` ou `off`.
+    #[arg(long, default_value = "auto")]
+    mdns: MdnsMode,
+    /// Nom affiché sur le réseau (par défaut « Maya Studio (<nom de la machine>) »).
+    #[arg(long)]
+    name: Option<String>,
+    /// Chercher les apps de la suite sur le réseau pendant N secondes (3 par défaut),
+    /// afficher ce qui est trouvé (une ligne JSON par app) et quitter.
+    #[arg(long, value_name = "SECONDES", num_args = 0..=1, default_missing_value = "3")]
+    discover: Option<u64>,
 }
 
 #[tokio::main]
@@ -64,6 +76,22 @@ async fn main() -> std::io::Result<()> {
         )
         .init();
     let args = Args::parse();
+
+    if let Some(secs) = args.discover {
+        let apps = tokio::task::spawn_blocking(move || {
+            discovery::browse(std::time::Duration::from_secs(secs.max(1)), None)
+        })
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)?;
+        for app in &apps {
+            println!("{}", serde_json::to_string(app).expect("JSON"));
+        }
+        if apps.is_empty() {
+            eprintln!("aucune app de la suite trouvée en {} s", secs.max(1));
+        }
+        return Ok(());
+    }
 
     let canvas = Canvas {
         width: args.width,
@@ -104,8 +132,36 @@ async fn main() -> std::io::Result<()> {
             std::future::pending::<()>().await;
         }
     };
+    let listener = tokio::net::TcpListener::bind(&args.listen).await?;
+    // Annonce sur le réseau une fois le port pris ; retirée à l'arrêt (drop).
+    let _announcer = match listener.local_addr() {
+        Ok(addr) => {
+            let what = discovery::Announcement {
+                app: "studio".into(),
+                version: env!("CARGO_PKG_VERSION").into(),
+                name: args.name.clone().unwrap_or_else(discovery::default_name),
+                auth: args.token.is_some(),
+            };
+            match discovery::announce(addr, args.mdns, &what) {
+                Ok(Some(a)) => {
+                    tracing::info!(name = %what.name, service = %a.fullname(), "studio annoncé en mDNS");
+                    Some(a)
+                }
+                Ok(None) => {
+                    tracing::info!("pas d'annonce mDNS (écoute locale seulement ; --listen 0.0.0.0:4460 pour le réseau)");
+                    None
+                }
+                Err(e) => {
+                    // Pas bloquant : on se connecte toujours en saisissant l'adresse.
+                    tracing::warn!(error = %e, "annonce mDNS impossible");
+                    None
+                }
+            }
+        }
+        Err(_) => None,
+    };
     let result = tokio::select! {
-        r = server::serve(std::sync::Arc::clone(&engine), &args.listen, args.token) => r,
+        r = server::serve_listener(std::sync::Arc::clone(&engine), listener, args.token) => r,
         signal = shutdown_signal() => {
             tracing::info!(%signal, "arrêt demandé, finalisation des sorties");
             Ok(())

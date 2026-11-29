@@ -53,7 +53,7 @@ Le pilote Maya actuel n'annonce que `record.directory`, `scene.thumbnails` et
 | 19 | Invités à distance : une page web par invité dans les scènes, son compris | source `browser_source`, `reroute_audio` | type de source `browser` (prévu dans la v1) | 🔜 à faire (ticket à créer) |
 | 20 | Retour vidéo vers les invités | caméra virtuelle (`StartVirtualCam`) | sortie « caméra virtuelle » ou flux local (SRT, WebRTC) | 🔜 à faire (ticket à créer) |
 | 21 | Le son des invités ne doit pas partir dans le retour casque | `SetInputAudioMonitorType` | retour casque (MAYA-101), avec un réglage par source | 🔜 avec MAYA-101 |
-| 22 | Trouver le studio sur le réseau local sans saisir d'adresse | (aucun, adresse saisie) | mDNS `_suitemedia._tcp` | 🔜 MAYA-102 |
+| 22 | Trouver le studio sur le réseau local sans saisir d'adresse | (aucun, adresse saisie) | mDNS `_suitemedia._tcp` (champs TXT `app`, `version`, `protocol`, `name`, `auth`) ; `studiod --discover` pour tester | ✅ v1.2 (MAYA-102) |
 
 ## Pourquoi des entrées audio globales
 
@@ -94,4 +94,4 @@ Le pilote client est hors de ce ticket (epic E0.2). Pour référence :
 2. Lecture de médias pilotée (`MediaAction`, `GetMediaStatus`, `MediaEnded`).
 3. Source `browser` et retour vidéo pour les invités.
 4. ~~État de reconnexion de la diffusion (MAYA-115)~~ (fait, v1.2), retour casque (MAYA-101),
-   découverte mDNS (MAYA-102).
+   ~~découverte mDNS (MAYA-102)~~ (fait, v1.2).
