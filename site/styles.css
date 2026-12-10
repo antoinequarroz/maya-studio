@@ -11,8 +11,8 @@
   --line-strong: rgba(23, 22, 20, 0.16);
   --ink: #181715;
   --ink-2: #57544e;
-  --ink-3: #8c8880;
-  --accent: #e5384a;
+  --ink-3: #6b675f;
+  --accent: #d31c2f;
   --accent-ink: #ffffff;
   --accent-soft: rgba(229, 56, 74, 0.12);
   --ok: #1f9d55;
@@ -47,7 +47,8 @@
     --line-strong: rgba(255, 252, 245, 0.14);
     --ink: #f3f1ec;
     --ink-2: #b2aea6;
-    --ink-3: #75726b;
+    --ink-3: #8c8880;
+    --danger: #ff6b6b;
     --accent: #ff6b78;
     --accent-ink: #2e0d12;
     --accent-soft: rgba(255, 107, 120, 0.16);
@@ -74,7 +75,8 @@
   --line-strong: rgba(255, 252, 245, 0.14);
   --ink: #f3f1ec;
   --ink-2: #b2aea6;
-  --ink-3: #75726b;
+  --ink-3: #8c8880;
+  --danger: #ff6b6b;
   --accent: #ff6b78;
   --accent-ink: #2e0d12;
   --accent-soft: rgba(255, 107, 120, 0.16);
@@ -612,7 +614,7 @@ pre,
   overflow-x: auto;
 }
 .code .d {
-  color: #75726b;
+  color: #8c8880;
 }
 .code .k {
   color: #ff8a95;
